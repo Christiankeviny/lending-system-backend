@@ -1,4 +1,5 @@
 import mysql from 'mysql2/promise';
+import 'dotenv/config';
 
 // We use '/promise' to use async/await syntax
 
@@ -9,7 +10,7 @@ const pool = mysql.createPool({
     host: 'localhost',
     user: 'root',
     password: '',
-    database: 'lab_komputer',
+    database: 'sistem_peminjaman_db',
     waitForConnections: true,
     connectionLimit: 10,
     queueLimit: 0

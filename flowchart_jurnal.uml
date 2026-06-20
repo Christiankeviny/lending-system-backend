@@ -1,0 +1,37 @@
+@startuml
+skinparam ActivityBackgroundColor #e6f7f9
+skinparam ActivityBorderColor #048494
+skinparam SwimlaneBorderColor #048494
+skinparam WrapWidth 120
+skinparam DefaultFontSize 12
+
+|Peminjam|
+start
+:Ajukan permintaan\npeminjaman barang;
+
+|Admin (Sistem)|
+:Validasi ketersediaan;
+if (Disetujui?) then (Tolak)
+  :Status: Ditolak;
+  stop
+else (Terima)
+  :Status: Siap Diambil;
+endif
+
+|Peminjam|
+:Datang ke meja\nadmin membawa ID;
+
+|Admin (Sistem)|
+:Ambil Foto KTM\n(Khusus Mahasiswa);
+:Scan barcode barang;
+:Status: Dipinjam;
+
+|Peminjam|
+:Menggunakan barang;
+:Mengembalikan barang;
+
+|Admin (Sistem)|
+:Scan barcode\npengembalian;
+:Status: Tersedia;
+stop
+@enduml
