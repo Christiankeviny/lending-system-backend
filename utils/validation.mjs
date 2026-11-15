@@ -101,8 +101,33 @@ const rejectRequestValidation = [
     .withMessage("Alasan penolakan harus 5 karakter lebih"),
 ];
 
+const signUpStudentValidation = [
+  body("nim_mahasiswa")
+    .notEmpty()
+    .withMessage("NIM harus diisi")
+    .isNumeric()
+    .withMessage("NIM harus berupa angka")
+    .isLength({ min: 5, max: 50 })
+    .withMessage("NIM harus 5 karakter atau lebih"),
+  body("nama_mahasiswa")
+    .notEmpty()
+    .withMessage("Nama mahasiswa harus diisi")
+    .isLength({ min: 2, max: 255 })
+    .withMessage("Nama mahasiswa harus antara 2-255 karakter"),
+  body("nama_prodi")
+    .notEmpty()
+    .withMessage("Program studi harus diisi")
+    .isLength({ min: 2, max: 6 })
+    .withMessage("Nama prodi tidak valid"),
+  body("email")
+    .notEmpty()
+    .withMessage("Email mahasiswa harus diisi")
+    .isEmail()
+]
+
 export {
   borrowRequestValidation,
   completeTransactionValidation,
   rejectRequestValidation,
+  signUpStudentValidation,
 };

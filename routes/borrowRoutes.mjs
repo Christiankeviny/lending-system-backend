@@ -2,6 +2,7 @@ import express from "express";
 import {
   borrowRequestValidation,
   completeTransactionValidation,
+  signUpStudentValidation,
 } from "../utils/validation.mjs";
 import BorrowController from "../controler/borrowController.mjs";
 import authMiddleware from "../utils/authMiddleware.mjs";
@@ -27,6 +28,8 @@ const uploadImage = multer({
     }
   },
 });
+
+router.post("/signup-student", signUpStudentValidation, BorrowController.signUpStudent);
 
 router.post(
   "/upload-kartu/:nim",

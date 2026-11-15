@@ -1,10 +1,20 @@
 import pool from "../data/db_setting.mjs";
 
 class InventoryService {
-  static async getAllItems(limit = 10, offset = 0) {
+  static async getAllItems(limit = 10, offset = 0, statuses = []) {
+    let whereClause = "";
+    let countParams = [];
+    let queryParams = [];
+
+    if (statuses && statuses.length > 0) {
+      const placeholders = statuses.map(() => "?").join(",");
+      whereClause = `WHERE i.status IN (${placeholders})`;
+      countParams = [...statuses];
+      queryParams = [...statuses];
+    }
     
-    const countQuery = `SELECT COUNT(*) as total FROM inventory`;
-    const [countResult] = await pool.execute(countQuery);
+    const countQuery = `SELECT COUNT(*) as total FROM inventory i ${whereClause}`;
+    const [countResult] = await pool.query(countQuery, countParams);
     const total = countResult[0].total;
 
     const query = `
@@ -21,6 +31,7 @@ class InventoryService {
     LEFT JOIN transaksi t ON i.id_barang = t.id_barang
       AND t.status_peminjaman = 'dipinjam'
     LEFT JOIN mahasiswa m ON t.nim = m.nim
+    ${whereClause}
     ORDER BY 
       CASE i.status 
         WHEN 'dipinjam' THEN 1 
@@ -32,7 +43,9 @@ class InventoryService {
       i.tipe_nama_barang ASC
     LIMIT ? OFFSET ?
     `;
-    const [rows] = await pool.execute(query, [limit, offset]);
+    
+    queryParams.push(limit, offset);
+    const [rows] = await pool.query(query, queryParams);
     
     return {
       data: rows,

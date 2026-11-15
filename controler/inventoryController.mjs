@@ -3,12 +3,15 @@ import InventoryService from "../services/inventoryService.mjs";
 class InventoryController {
   static async getAllItems(req, res) {
     try {
-      const { page = 1, limit = 10 } = req.query;
+      const { page = 1, limit = 10, status } = req.query;
       const offset = (parseInt(page) - 1) * parseInt(limit);
+
+      const statuses = status ? status.split(',') : [];
 
       const result = await InventoryService.getAllItems(
         parseInt(limit),
-        offset
+        offset,
+        statuses
       );
 
       res.json({

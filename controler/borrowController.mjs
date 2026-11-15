@@ -1,5 +1,6 @@
 import { validationResult } from "express-validator";
 import BorrowService from "../services/borrowServices.mjs";
+import admin from "../utils/firebaseAdmin.mjs";
 
 class BorrowController {
   static async submitBorrowRequest(req, res) {
@@ -20,6 +21,50 @@ class BorrowController {
         data: result,
       });
     } catch (error) {
+      res.status(400).json({
+        success: false,
+        message: error.message,
+      });
+    }
+  }
+
+  static async signUpStudent(req, res) {
+    try {
+      const { firebaseToken, ...studentData } = req.body;
+
+      if (!firebaseToken) {
+        return res.status(400).json({
+          success: false,
+          message: "Token verifikasi Firebase diperlukan. Silakan verifikasi email Anda terlebih dahulu.",
+        });
+      }
+
+      // Verify Firebase ID token
+      const decodedToken = await admin.auth().verifyIdToken(firebaseToken);
+
+      if (!decodedToken.email_verified) {
+        return res.status(403).json({
+          success: false,
+          message: "Email belum diverifikasi",
+        });
+      }
+
+      // Validate email domain
+      if (!decodedToken.email.endsWith("@mhsw.pnj.ac.id")) {
+        return res.status(403).json({
+          success: false,
+          message: "Hanya email kampus mahasiswa PNJ (@mhsw.pnj.ac.id) yang diperbolehkan",
+        });
+      }
+
+      const result = await BorrowService.signUpStudent(studentData);
+      res.status(201).json({
+        success: true,
+        message: "Mahasiswa berhasil didaftarkan",
+        data: result,
+      });
+    } catch (error) {
+      console.error("SignUp Error:", error);
       res.status(400).json({
         success: false,
         message: error.message,

@@ -1,5 +1,5 @@
 import { validationResult } from "express-validator";
-import AdminService from "../services/adminservice.mjs";
+import AdminService from "../services/adminService.mjs";
 class AdminController {
   static async login(req, res) {
     try {
@@ -225,11 +225,19 @@ class AdminController {
 
   static async getAllBorrowTransactions(req, res) {
     try {
-      const { page = 1, limit = 10 } = req.query;
+      const { page = 1, limit = 10, searchName, status, overdueDate } = req.query;
       const offset = (parseInt(page) - 1) * parseInt(limit);
+      
+      const filters = {
+        searchName,
+        status,
+        overdueDate
+      };
+
       const result = await AdminService.getAllBorrowTransactions(
         parseInt(limit),
         offset,
+        filters
       );
       res.json({
         success: true,
@@ -242,6 +250,7 @@ class AdminController {
         },
       });
     } catch (error) {
+      console.error("GET_ALL_BORROW_TRANSACTIONS ERROR:", error);
       res.status(500).json({
         success: false,
         message: "gagal mengambil semua data transaksi",

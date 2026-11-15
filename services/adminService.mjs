@@ -3,6 +3,7 @@ import jwt from "jsonwebtoken";
 import bcrypt from "bcryptjs";
 import xlsx from "xlsx";
 import crypto from "crypto";
+import { Resend } from "resend";
 import {
   detectFileType,
   parseBMM,
@@ -16,8 +17,10 @@ import {
   standardizeProdiName,
 } from "../utils/importUtils.mjs";
 
+const resend = new Resend(process.env.RESEND_API_KEY);
+
 class AdminService {
-  // function untuk login admin
+  // function buat login admin
   static async login(username, password) {
     const [users] = await pool.execute(
       "SELECT * FROM admin_users WHERE username = ?",
@@ -72,12 +75,32 @@ class AdminService {
       [resetToken, user.admin_id],
     );
 
-    // Testing email
-    // TODO: ganti console.log ini dengan library 'nodemailer'
-    const resetLink = `http://localhost:5173/reset-password?token=${resetToken}`;
-    console.log(
-      `\n================= MOCK EMAIL =================\nTo: ${email}\nSubject: Reset Kata Sandi Anda\n\nKlik link berikut untuk mereset sandi Anda:\n${resetLink}\n==============================================\n`,
-    );
+    // reset link yang dikirim lewat resend ke email terdaftar
+    const baseUrl = process.env.FRONTEND_URL || "http://localhost:5173";
+    const resetLink = `${baseUrl}/reset-password?token=${resetToken}`;
+    // format email yang dikirim dan pake HTML
+    try {
+      await resend.emails.send({
+        from: 'Lending System Admin <onboarding@resend.dev>',
+        to: email,
+        subject: 'Reset Kata Sandi Anda - Lending System',
+        html: `
+          <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #eee; padding: 20px; border-radius: 8px;">
+            <h2 style="color: #333; text-align: center;">Permintaan Reset Kata Sandi</h2>
+            <p style="color: #555; line-height: 1.6;">Kami menerima permintaan untuk mereset kata sandi akun Admin Anda. Klik tombol di bawah ini untuk membuat kata sandi baru:</p>
+            <div style="text-align: center; margin: 30px 0;">
+              <a href="${resetLink}" style="background-color: #048494; color: white; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: bold; display: inline-block;">Reset Kata Sandi</a>
+            </div>
+            <p style="color: #555; line-height: 1.6;">Tautan ini hanya berlaku selama 1 jam. Jika Anda tidak meminta reset sandi, Anda dapat mengabaikan email ini dengan aman.</p>
+            <hr style="border: none; border-top: 1px solid #eee; margin: 20px 0;" />
+            <p style="color: #888; font-size: 12px; text-align: center;">Hormat kami,<br/>Tim Administrator Lending System</p>
+          </div>
+        `
+      });
+    } catch (error) {
+      console.error("Error sending reset email with Resend:", error);
+      throw new Error("Gagal mengirim email reset password");
+    }
 
     return { message: "forgotPassword.success" };
   }
@@ -231,7 +254,7 @@ class AdminService {
     ORDER BY p.nama_prodi ASC
     LIMIT ? OFFSET ?
     `;
-    const [rows] = await pool.execute(query, [limit, offset]);
+    const [rows] = await pool.query(query, [Number(limit), Number(offset)]);
     return {
       data: rows,
       total: total,
@@ -560,14 +583,33 @@ class AdminService {
     return rows;
   }
 
-  static async getAllBorrowTransactions(limit = 10, offset = 0) {
+  static async getAllBorrowTransactions(limit = 10, offset = 0, filters = {}) {
+    let whereClauses = [];
+    let queryParams = [];
+
+    if (filters.status) {
+      whereClauses.push("t.status_peminjaman = ?");
+      queryParams.push(filters.status);
+    }
+    if (filters.searchName) {
+      whereClauses.push("(m.nama_mahasiswa LIKE ? OR d.nama_dosen LIKE ?)");
+      queryParams.push(`%${filters.searchName}%`, `%${filters.searchName}%`);
+    }
+    if (filters.overdueDate) {
+      whereClauses.push("DATE(t.waktu_pengembalian_dijanjikan) = ?");
+      queryParams.push(filters.overdueDate);
+    }
+
+    const whereString = whereClauses.length > 0 ? "WHERE " + whereClauses.join(" AND ") : "";
+
     const countQuery = `
     SELECT COUNT(*) as total FROM transaksi t
     LEFT JOIN mahasiswa m ON t.nim = m.nim
     LEFT JOIN dosen d ON t.nip = d.nip
-    LEFT JOIN prodi p ON (m.nama_prodi = p.nama_prodi OR t.nama_prodi = p.nama_prodi)`;
+    LEFT JOIN prodi p ON (m.nama_prodi = p.nama_prodi OR t.nama_prodi = p.nama_prodi)
+    ${whereString}`;
 
-    const [countResult] = await pool.execute(countQuery);
+    const [countResult] = await pool.execute(countQuery, queryParams);
     const total = countResult[0].total;
 
     const query = `
@@ -600,11 +642,12 @@ class AdminService {
     LEFT JOIN kelas k ON j.id_kelas = k.id_kelas
     LEFT JOIN dosen d2 ON j.nip = d2.nip
     LEFT JOIN ruangan r ON j.id_ruangan = r.id_ruangan
+    ${whereString}
     ORDER BY t.created_at DESC
-    LIMIT ? OFFSET ?
+    LIMIT ${Number(limit)} OFFSET ${Number(offset)}
     `;
 
-    const [rows] = await pool.execute(query, [limit, offset]);
+    const [rows] = await pool.execute(query, queryParams);
     const data = rows.map((row) => {
       // Tambahkan pengecekan untuk menghindari error jika notes_checkout undefined
       let metadata = {};

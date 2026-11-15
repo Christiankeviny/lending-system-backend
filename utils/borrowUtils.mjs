@@ -6,6 +6,7 @@
 
 import pool from "../data/db_setting.mjs";
 import { emitToAdmins, emitToStudent } from "../services/socketService.mjs";
+import NotificationService from "../services/notificationService.mjs";
 
 export async function validateBorrowEligibility(
   nim_mahasiswa,
@@ -257,7 +258,12 @@ export async function autoRejectAllExpiredRequests() {
 
     // Notify students and admins
     expiredTransactions.forEach((transaction) => {
-      const metadata = JSON.parse(transaction.notes_checkout);
+      let metadata = {};
+      try {
+        metadata = transaction.notes_checkout ? JSON.parse(transaction.notes_checkout) : {};
+      } catch (e) {
+        console.warn("Failed to parse notes_checkout", e);
+      }
       const borrowerIdentifier = transaction.nim || transaction.nip;
       emitToStudent(borrowerIdentifier, "borrow_auto_rejected", {
         transaction_id: transaction.peminjaman_id,
@@ -266,6 +272,11 @@ export async function autoRejectAllExpiredRequests() {
         class_name: metadata.class_name,
         borrower_type: metadata.borrower_type,
       });
+      NotificationService.sendNotification(borrowerIdentifier, {
+        title: "Pengajuan Dibatalkan",
+        body: "Anda tidak datang ke lab dalam waktu 15 menit. Pengajuan dibatalkan otomatis.",
+        url: "/"
+      }).catch(console.error);
     });
 
     emitToAdmins("bulk_requests_auto_rejected", {
@@ -297,14 +308,13 @@ export async function updateOverdueItems() {
       `
       SELECT
         t.peminjaman_id,
-        t.nim,
-        m.nama_mahasiswa,
-        i.barcode,
+        COALESCE(t.nim, t.nip) as identifier,
         i.tipe_nama_barang,
         t.waktu_pengembalian_dijanjikan,
         TIMESTAMPDIFF(DAY, t.waktu_pengembalian_dijanjikan, NOW()) as days_overdue
       FROM transaksi t
-      JOIN mahasiswa m ON t.nim = m.nim
+      LEFT JOIN mahasiswa m ON t.nim = m.nim
+      LEFT JOIN dosen d ON t.nip = d.nip
       JOIN inventory i ON t.id_barang = i.id_barang
       WHERE t.status_peminjaman = 'dipinjam'
         AND t.waktu_pengembalian_dijanjikan < NOW()
@@ -329,14 +339,35 @@ export async function updateOverdueItems() {
 
     await connection.commit();
 
-    // Notify students about overdue status
+    // Group items by user identifier to send ONE notification per user
+    const groupedItems = {};
     overdueItems.forEach((item) => {
-      emitToStudent(item.nim, "item_overdue", {
-        transaction_id: item.peminjaman_id,
-        item_name: item.tipe_nama_barang,
-        days_overdue: item.days_overdue,
-        due_date: item.waktu_pengembalian_dijanjikan,
+      if (!groupedItems[item.identifier]) {
+        groupedItems[item.identifier] = [];
+      }
+      groupedItems[item.identifier].push(item);
+    });
+
+    Object.keys(groupedItems).forEach((identifier) => {
+      const items = groupedItems[identifier];
+      const itemNames = items.map(i => i.tipe_nama_barang).join(", ");
+      
+      // Emit websocket per item so table updates
+      items.forEach(item => {
+        emitToStudent(identifier, "item_overdue", {
+          transaction_id: item.peminjaman_id,
+          item_name: item.tipe_nama_barang,
+          days_overdue: item.days_overdue,
+          due_date: item.waktu_pengembalian_dijanjikan,
+        });
       });
+
+      // Send ONE push notification per user
+      NotificationService.sendNotification(identifier, {
+        title: "Peminjaman Terlambat!",
+        body: `Barang Anda (${itemNames}) telah melewati batas waktu pengembalian. Segera kembalikan ke lab.`,
+        url: "/"
+      }).catch(console.error);
     });
 
     // Notify admins about overdue items
@@ -381,7 +412,12 @@ export async function autoRejectExpiredRequest(transactionId) {
     }
 
     const transaction = transactionData[0];
-    const metadata = JSON.parse(transaction.notes_checkout);
+    let metadata = {};
+    try {
+      metadata = transaction.notes_checkout ? JSON.parse(transaction.notes_checkout) : {};
+    } catch (e) {
+      console.warn("Failed to parse notes_checkout", e);
+    }
 
     // Update transaction status to rejected
     await connection.execute(
@@ -407,6 +443,11 @@ export async function autoRejectExpiredRequest(transactionId) {
       class_name: metadata.class_name,
       borrower_type: metadata.borrower_type,
     });
+    NotificationService.sendNotification(borrowerIdentifier, {
+      title: "Pengajuan Dibatalkan",
+      body: "Anda tidak datang ke lab dalam waktu 15 menit. Pengajuan dibatalkan otomatis.",
+      url: "/"
+    }).catch(console.error);
 
     // Notify admins
     emitToAdmins("request_auto_rejected", {
@@ -420,6 +461,74 @@ export async function autoRejectExpiredRequest(transactionId) {
     await connection.rollback();
     console.error("Error auto-rejecting expired request:", error);
     return false;
+  } finally {
+    connection.release();
+  }
+}
+
+export async function notifyApproachingOverdueItems() {
+  const connection = await pool.getConnection();
+
+  try {
+    await connection.beginTransaction();
+
+    // Find items that are 15 mins or less away from due date and not yet notified
+    const [approachingItems] = await connection.execute(
+      `
+      SELECT
+        t.peminjaman_id,
+        COALESCE(t.nim, t.nip) as identifier,
+        i.tipe_nama_barang,
+        t.waktu_pengembalian_dijanjikan
+      FROM transaksi t
+      LEFT JOIN mahasiswa m ON t.nim = m.nim
+      LEFT JOIN dosen d ON t.nip = d.nip
+      JOIN inventory i ON t.id_barang = i.id_barang
+      WHERE t.status_peminjaman = 'dipinjam'
+        AND t.waktu_pengembalian_dijanjikan > NOW()
+        AND TIMESTAMPDIFF(MINUTE, NOW(), t.waktu_pengembalian_dijanjikan) <= 15
+        AND (t.notes_checkin IS NULL OR t.notes_checkin NOT LIKE '%[NOTIFIED_APPROACHING]%')
+    `
+    );
+
+    if (approachingItems.length === 0) {
+      await connection.rollback();
+      return;
+    }
+
+    const transactionIds = approachingItems.map((item) => item.peminjaman_id);
+    await connection.execute(
+      `
+      UPDATE transaksi
+      SET notes_checkin = CONCAT(COALESCE(notes_checkin, ''), ' [NOTIFIED_APPROACHING]')
+      WHERE peminjaman_id IN (${transactionIds.map(() => "?").join(",")})
+    `,
+      transactionIds
+    );
+
+    await connection.commit();
+
+    const groupedItems = {};
+    approachingItems.forEach((item) => {
+      if (!groupedItems[item.identifier]) {
+        groupedItems[item.identifier] = [];
+      }
+      groupedItems[item.identifier].push(item);
+    });
+
+    Object.keys(groupedItems).forEach((identifier) => {
+      const items = groupedItems[identifier];
+      const itemNames = items.map(i => i.tipe_nama_barang).join(", ");
+      
+      NotificationService.sendNotification(identifier, {
+        title: "Peringatan Jatuh Tempo",
+        body: `Waktu peminjaman untuk (${itemNames}) akan habis dalam waktu kurang dari 15 menit. Bersiaplah untuk mengembalikan.`,
+        url: "/"
+      }).catch(console.error);
+    });
+  } catch (error) {
+    await connection.rollback();
+    console.error("Error in notifyApproachingOverdueItems:", error);
   } finally {
     connection.release();
   }

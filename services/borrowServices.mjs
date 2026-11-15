@@ -42,7 +42,7 @@ class BorrowService {
 
     const connection = await pool.getConnection();
 
-    // Validate Jadwal (mahasiswa/dosen)
+    // Validasi Jadwal (mahasiswa/dosen)
     if (borrowerType === "student") {
       await validateBorrowEligibility(
         nim_mahasiswa,
@@ -101,54 +101,42 @@ class BorrowService {
 
       classId = existingClass[0].id_kelas;
 
-      // 5. Check kalo peminjam lg minjem (status "pending") atau enggak
-      let pendingCheckQuery, pendingCheckParams;
+      // 5. Check peminjam masih punya transaksi aktif (pending/accepted/dipinjam/terlambat)
+      let activeCheckQuery, activeCheckParams;
       if (borrowerType === "student") {
-        pendingCheckQuery = `SELECT peminjaman_id FROM transaksi
-          WHERE nim = ? AND status_peminjaman IN ('pending', 'accepted')
-          AND waktu_pengembalian_dijanjikan > NOW()`;
-        pendingCheckParams = [borrowerNim];
+        activeCheckQuery = `SELECT peminjaman_id, status_peminjaman FROM transaksi
+          WHERE nim = ? AND status_peminjaman IN ('pending', 'accepted', 'dipinjam', 'terlambat')`;
+        activeCheckParams = [borrowerNim];
       } else {
-        pendingCheckQuery = `SELECT peminjaman_id FROM transaksi
-          WHERE nip = ? AND status_peminjaman IN ('pending', 'accepted')
-          AND waktu_pengembalian_dijanjikan > NOW()`;
-        pendingCheckParams = [borrowerNip];
+        activeCheckQuery = `SELECT peminjaman_id, status_peminjaman FROM transaksi
+          WHERE nip = ? AND status_peminjaman IN ('pending', 'accepted', 'dipinjam', 'terlambat')`;
+        activeCheckParams = [borrowerNip];
       }
 
-      const [pendingCheck] = await connection.execute(
-        pendingCheckQuery,
-        pendingCheckParams,
+      const [activeCheck] = await connection.execute(
+        activeCheckQuery,
+        activeCheckParams,
       );
       // kalo ada tolak trus throw error
-      if (pendingCheck.length > 0) {
+      if (activeCheck.length > 0) {
         throw new Error(
-          "Anda masih memiliki permintaan pending yang belum selesai",
+          "Anda masih memiliki transaksi aktif yang belum selesai. Harap kembalikan barang terlebih dahulu.",
         );
       }
 
       
-      let returnDateTime;
-      if (typeof waktu_pengembalian_dijanjikan === "string") {
-        // PARSE string lempar ke const
-        const parsedDate = new Date(waktu_pengembalian_dijanjikan);
-        // Convert GMT+7
-        returnDateTime = new Date(parsedDate.getTime() + 7 * 60 * 60 * 1000);
-      } else {
-        returnDateTime = new Date(waktu_pengembalian_dijanjikan);
-      }
+      let returnDateTime = new Date(waktu_pengembalian_dijanjikan);
 
       const countdownExpiry = new Date();
       countdownExpiry.setMinutes(countdownExpiry.getMinutes() + 15);
 
-      const countdownExpiryMysql = countdownExpiry
-        .toISOString()
-        .slice(0, 19)
-        .replace("T", " ");
+      const toMysqlDate = (date) => {
+        const pad = (n) => (n < 10 ? '0' + n : n);
+        return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes()) + ':' + pad(date.getSeconds());
+      };
 
-      const mysqlDateTime = returnDateTime
-        .toISOString()
-        .slice(0, 19)
-        .replace("T", " ");
+      const countdownExpiryMysql = toMysqlDate(countdownExpiry);
+      const mysqlDateTime = toMysqlDate(returnDateTime);
 
       const responses = [];
 
@@ -269,6 +257,33 @@ class BorrowService {
     } catch (error) {
       await connection.rollback();
       throw error;
+    } finally {
+      connection.release();
+    }
+  }
+
+  static async signUpStudent({ nim_mahasiswa, nama_mahasiswa, nama_prodi }) {
+    const connection = await pool.getConnection();
+    try {
+      if (!nim_mahasiswa || !nama_mahasiswa || !nama_prodi) {
+        throw new Error("Semua field (NIM, Nama, Prodi) harus diisi");
+      }
+
+      const [existing] = await connection.execute(
+        "SELECT nim FROM mahasiswa WHERE nim = ?",
+        [nim_mahasiswa]
+      );
+
+      if (existing.length > 0) {
+        throw new Error("NIM sudah terdaftar");
+      }
+
+      await connection.execute(
+        "INSERT INTO mahasiswa (nim, nama_mahasiswa, nama_prodi) VALUES (?, ?, ?)",
+        [nim_mahasiswa, nama_mahasiswa, nama_prodi]
+      );
+
+      return { nim_mahasiswa, nama_mahasiswa, nama_prodi };
     } finally {
       connection.release();
     }
@@ -427,12 +442,6 @@ class BorrowService {
     try {
       await connection.beginTransaction();
 
-      const returnDateTime = new Date(waktuPengembalian);
-      const mysqlDateTime = returnDateTime
-        .toISOString()
-        .slice(0, 19)
-        .replace("T", " ");
-
       let transactionQuery;
       const metadataCheck = await connection.execute(
         "SELECT notes_checkout FROM transaksi WHERE peminjaman_id = ?",
@@ -518,7 +527,6 @@ class BorrowService {
         SET id_barang = ?,
         admin_id_checkout = ?,
         waktu_checkout = NOW(),
-        waktu_pengembalian_dijanjikan = ?,
         status_peminjaman = 'dipinjam',
         notes_checkout = ?
         WHERE peminjaman_id = ?
@@ -526,7 +534,6 @@ class BorrowService {
         [
           itemId,
           adminId,
-          mysqlDateTime,
           JSON.stringify({
             ...metadata,
             completed_at: new Date().toISOString(),
@@ -1073,51 +1080,43 @@ class BorrowService {
             [nama_mahasiswa, nama_prodi, nim_mahasiswa],
           );
         }
-      } else if (nama_dosen && nip_dosen) {
-        // Lecturer lending - use proper NIP column
+      } else if (nama_dosen) {
+        // Lecturer lending - auto lookup NIP by Name
         borrowerType = "lecturer";
         borrowerNim = null;
-        borrowerNip = nip_dosen;
         borrowerName = nama_dosen;
 
-        // Verify lecturer exists in dosen table
-        const [existingLecturer] = await connection.execute(
-          "SELECT nip FROM dosen WHERE nip = ?",
-          [nip_dosen],
-        );
-
-        if (existingLecturer.length === 0) {
-          throw new Error(
-            `Dosen dengan NIP ${nip_dosen} tidak ditemukan dalam database`,
-          );
-        }
-      } else {
-        throw new Error(
-          "Informasi peminjam tidak lengkap. Harus ada mahasiswa (nama dan NIM) atau dosen (nama dan NIP)",
-        );
-      }
-
-      // 3. Find or create lecturer
-      let lecturerNIP;
-      if (nama_dosen) {
         const [existingLecturer] = await connection.execute(
           "SELECT nip FROM dosen WHERE nama_dosen = ?",
           [nama_dosen],
         );
 
-        lecturerNIP = existingLecturer[0].nip;
+        if (existingLecturer.length === 0) {
+          throw new Error(
+            `Dosen dengan nama ${nama_dosen} tidak ditemukan dalam database`,
+          );
+        }
+        borrowerNip = existingLecturer[0].nip;
       } else {
-        lecturerNIP = null;
+        throw new Error(
+          "Informasi peminjam tidak lengkap. Harus ada mahasiswa (nama dan NIM) atau dosen (nama)",
+        );
       }
 
-      // 4. Find or create class
-      let classId;
-      const [existingClass] = await connection.execute(
-        "SELECT id_kelas FROM kelas WHERE nama_kelas = ?",
-        [kelas],
-      );
+      // 3. Find or create lecturer
+      let lecturerNIP = borrowerNip || null;
 
-      classId = existingClass[0].id_kelas;
+      // 4. Find or create class
+      let classId = null;
+      if (kelas) {
+        const [existingClass] = await connection.execute(
+          "SELECT id_kelas FROM kelas WHERE nama_kelas = ?",
+          [kelas],
+        );
+        if (existingClass.length > 0) {
+          classId = existingClass[0].id_kelas;
+        }
+      }
 
       // 5. Check if item is available
       const [itemCheck] = await connection.execute(
@@ -1149,30 +1148,24 @@ class BorrowService {
         lending_admin: admin_id,
       };
 
-      // Insert directly as completed transaction
+      // Insert directly as accepted transaction, waiting for barcode scan
       const [transactionResult] = await connection.execute(
         `INSERT INTO transaksi
-          (nim, nip, jadwal_id, id_barang, waktu_checkout, waktu_pengembalian_dijanjikan, status_peminjaman, admin_id_checkout, notes_checkout, nama_prodi)
-          VALUES (?, ?, ?, ?, NOW(), ?, 'dipinjam', ?, ?, ?)`,
+          (nim, nip, jadwal_id, id_barang, waktu_pengembalian_dijanjikan, status_peminjaman, admin_id_checkout, notes_checkout, nama_prodi)
+          VALUES (?, ?, ?, ?, ?, 'accepted', ?, ?, ?)`,
         [
           borrowerNim,
           borrowerNip,
-          jadwal_id,
+          jadwal_id || null,
           id_barang,
           mysqlDateTime,
           admin_id,
-          JSON.stringify(requestMetadata),
+          JSON.stringify({ ...requestMetadata, status: "ready_for_barcode_scan" }),
           nama_prodi,
         ],
       );
 
       const transactionId = transactionResult.insertId;
-
-      // Update inventory status
-      await connection.execute(
-        'UPDATE inventory SET status = "dipinjam" WHERE id_barang = ?',
-        [id_barang],
-      );
 
       await connection.commit();
 

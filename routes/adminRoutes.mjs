@@ -2,7 +2,30 @@ import express from "express";
 import AdminController from "../controler/adminController.mjs";
 import authMiddleware from "../utils/authMiddleware.mjs";
 import multer from "multer";
+import rateLimit from "express-rate-limit";
+
 const router = express.Router();
+
+//QoS auth 15 menit per 5 tries per 1 IP
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 5, // Limit 5 requests per IP
+  message: {
+    success: false,
+    message: "Terlalu banyak percobaan, silakan coba lagi setelah 15 menit."
+  }
+});
+
+//QoS login 15 menit per 20 tries per 1 IP
+const loginLimiter = rateLimit({                                                                                                        
+      windowMs: 15 * 60 * 1000, // 15 minutes                                                                                               
+      max: 20, // 20 kali per IP                                                                             
+      skipSuccessfulRequests: true, // penting: berhasil login, limitnya gk keitung                          
+      message: {                                                                                                                            
+        success: false,                                                                                                                     
+        message: "Terlalu banyak percobaan login yang gagal, silakan coba lagi setelah 15 menit."                                           
+      }                                                                                                                                     
+    });
 
 // Multer for Excel files (max 15MB)
 const excelStorage = multer.memoryStorage();
@@ -38,9 +61,9 @@ const uploadImage = multer({
   },
 });
 
-router.post("/login", AdminController.login);
-router.post("/forgot-password", AdminController.forgotPassword);
-router.post("/reset-password", AdminController.resetPassword);
+router.post("/login",loginLimiter, AdminController.login);
+router.post("/forgot-password", authLimiter, AdminController.forgotPassword);
+router.post("/reset-password", authLimiter, AdminController.resetPassword);
 
 router.post(
   "/import-excel",
